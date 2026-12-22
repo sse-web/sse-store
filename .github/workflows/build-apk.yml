@@ -8,6 +8,9 @@ on:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    env:
+      CI: "1"
+      NODE_ENV: production
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,13 +31,13 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Expo Prebuild (Android)
-        run: npx expo prebuild --platform android --non-interactive
+        run: npx expo prebuild --platform android --clean
 
       - name: Build Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease -PkotlinVersion=1.9.25
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
