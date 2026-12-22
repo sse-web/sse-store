@@ -2,14 +2,14 @@
   "expo": {
     "name": "SSE Store",
     "slug": "sse-store",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "scheme": "sse.world.store",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": false,
     "android": {
       "package": "sse.world.store",
-      "versionCode": 100,
+      "versionCode": 200,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0b0c10"

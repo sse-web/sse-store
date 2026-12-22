@@ -1,35 +1,122 @@
 import React from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useStore } from "../../src/context/StoreContext";
 import { AppIcon } from "../../src/components/AppIcon";
-import { formatShortDate } from "../../src/lib/api";
+import { formatBytes, formatShortDate, formatSpeed } from "../../src/lib/api";
 
 export default function DownloadsScreen() {
-  const { palette, downloads, installLocalApk, deleteLocalApk } = useStore();
+  const {
+    palette,
+    downloads,
+    activeDownload,
+    cancelActiveDownload,
+    installLocalApk,
+    deleteLocalApk,
+    clearAllCache,
+  } = useStore();
+
+  const handleClearAll = () => {
+    Alert.alert(
+      "Clear APK Cache?",
+      "Delete all downloaded APK installers from local cache? Installed apps will not be affected.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Clear", style: "destructive", onPress: () => void clearAllCache() },
+      ]
+    );
+  };
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: palette.bg }]} edges={["top"]}>
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: palette.bg }]}
+      edges={["top"]}
+    >
       <View style={[styles.header, { borderBottomColor: palette.border }]}>
-        <Text style={[styles.title, { color: palette.text }]}>Downloads</Text>
-        <Text style={{ fontSize: 12, color: palette.textMuted }}>
-          {downloads.length} cached APK{downloads.length === 1 ? "" : "s"}
-        </Text>
+        <View>
+          <Text style={[styles.title, { color: palette.text }]}>Downloads</Text>
+          <Text style={{ fontSize: 12, color: palette.textMuted }}>
+            {downloads.length} cached APK{downloads.length === 1 ? "" : "s"}
+          </Text>
+        </View>
+        {downloads.length > 0 && (
+          <Pressable
+            onPress={handleClearAll}
+            style={[styles.clearBtn, { backgroundColor: palette.dangerSoft }]}
+          >
+            <Ionicons name="trash-outline" size={14} color={palette.danger} />
+            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.danger }}>
+              Clear All
+            </Text>
+          </Pressable>
+        )}
       </View>
 
       <FlatList
         data={downloads}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
+        ListHeaderComponent={
+          activeDownload ? (
+            <View
+              style={[
+                styles.card,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.primary,
+                  marginBottom: 4,
+                },
+              ]}
+            >
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.name, { color: palette.text }]}>
+                    {activeDownload.appName} · v{activeDownload.version}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: palette.primary, marginTop: 2 }}>
+                    {activeDownload.stage === "installing"
+                      ? "Launching Built-in APK Installer..."
+                      : `${Math.round(activeDownload.progress * 100)}% · ${formatBytes(activeDownload.bytesWritten)}${activeDownload.totalBytes > 0 ? ` / ${formatBytes(activeDownload.totalBytes)}` : ""} ${formatSpeed(activeDownload.speedBps)}`}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => void cancelActiveDownload()}
+                  style={[styles.clearBtn, { backgroundColor: palette.dangerSoft }]}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: "700", color: palette.danger }}>
+                    Cancel
+                  </Text>
+                </Pressable>
+              </View>
+              <View style={[styles.track, { backgroundColor: palette.surfaceMuted }]}>
+                <View
+                  style={[
+                    styles.fill,
+                    {
+                      backgroundColor: palette.primary,
+                      width: `${Math.max(4, Math.round(activeDownload.progress * 100))}%`,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+          ) : null
+        }
         ListEmptyComponent={
           <View style={styles.empty}>
             <Ionicons name="download-outline" size={44} color={palette.textMuted} />
             <Text style={[styles.emptyTitle, { color: palette.text }]}>
-              No downloads yet
+              No downloaded APKs yet
             </Text>
-            <Text style={{ fontSize: 13, color: palette.textMuted, textAlign: "center" }}>
-              APKs you download from the Store will appear here for quick re-install.
+            <Text
+              style={{
+                fontSize: 13,
+                color: palette.textMuted,
+                textAlign: "center",
+              }}
+            >
+              APKs downloaded from SSE Store appear here for instant offline reinstall.
             </Text>
           </View>
         }
@@ -43,19 +130,25 @@ export default function DownloadsScreen() {
             <View style={styles.row}>
               <AppIcon
                 name={item.appName}
-                iconUrl={item.iconUrl}
-                accentColor={item.accentColor}
+                icon={item.icon}
+                iconSvg={item.iconSvg}
+                accent={item.accent}
                 size={46}
               />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.name, { color: palette.text }]} numberOfLines={1}>
                   {item.appName} · v{item.version}
                 </Text>
-                <Text style={{ fontSize: 11, color: palette.textMuted }} numberOfLines={1}>
+                <Text
+                  style={{ fontSize: 11, color: palette.textMuted }}
+                  numberOfLines={1}
+                >
                   {item.fileName}
                 </Text>
-                <Text style={{ fontSize: 11, color: palette.textMuted, marginTop: 2 }}>
-                  {item.fileSizeLabel} · {formatShortDate(item.downloadedAt)}
+                <Text
+                  style={{ fontSize: 11, color: palette.textMuted, marginTop: 2 }}
+                >
+                  {item.fileSize} · {formatShortDate(item.downloadedAt)}
                 </Text>
               </View>
             </View>
@@ -70,10 +163,7 @@ export default function DownloadsScreen() {
               </Pressable>
               <Pressable
                 onPress={() => void deleteLocalApk(item.id)}
-                style={[
-                  styles.deleteBtn,
-                  { backgroundColor: palette.dangerSoft },
-                ]}
+                style={[styles.deleteBtn, { backgroundColor: palette.dangerSoft }]}
               >
                 <Ionicons name="trash-outline" size={16} color={palette.danger} />
               </Pressable>
@@ -96,6 +186,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   title: { fontSize: 20, fontWeight: "800" },
+  clearBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
   list: { padding: 16, gap: 12 },
   empty: {
     alignItems: "center",
@@ -126,4 +224,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  track: { height: 5, borderRadius: 999, overflow: "hidden" },
+  fill: { height: "100%", borderRadius: 999 },
 });

@@ -1,11 +1,12 @@
-import React, { useState } from "react";
+import React from "react";
 import {
+  ActivityIndicator,
   Alert,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -14,46 +15,154 @@ import {
   type ThemePreference,
   useStore,
 } from "../../src/context/StoreContext";
-import { DEFAULT_API_BASE_URL, checkServerHealth } from "../../src/lib/api";
+import { STORE_APP_VERSION } from "../../src/lib/api";
 
-export default function SettingsScreen() {
-  const { apiBaseUrl, setApiBaseUrl, themePref, setThemePref, palette } = useStore();
-  const [draftUrl, setDraftUrl] = useState(apiBaseUrl);
-  const [testing, setTesting] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+export default function AccountSettingsScreen() {
+  const {
+    user,
+    authLoading,
+    signInWithSSE,
+    signOut,
+    themePref,
+    setThemePref,
+    palette,
+    downloads,
+    clearAllCache,
+    openUnknownSourcesSettings,
+  } = useStore();
 
-  const handleSaveAndTest = async () => {
-    setTesting(true);
-    setStatusMsg(null);
-    try {
-      await setApiBaseUrl(draftUrl);
-      const res = await checkServerHealth(draftUrl);
-      setStatusMsg(
-        `Connected successfully${res.version ? ` (API v${res.version})` : ""}`
-      );
-    } catch (err: unknown) {
-      Alert.alert(
-        "Connection Failed",
-        err instanceof Error ? err.message : "Could not reach server."
-      );
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const themes: Array<{ id: ThemePreference; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
+  const themes: Array<{
+    id: ThemePreference;
+    label: string;
+    icon: keyof typeof Ionicons.glyphMap;
+  }> = [
     { id: "dark", label: "Dark", icon: "moon-outline" },
     { id: "light", label: "Light", icon: "sunny-outline" },
     { id: "system", label: "System", icon: "phone-portrait-outline" },
   ];
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: palette.bg }]} edges={["top"]}>
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: palette.bg }]}
+      edges={["top"]}
+    >
       <View style={[styles.header, { borderBottomColor: palette.border }]}>
-        <Text style={[styles.title, { color: palette.text }]}>Settings</Text>
+        <Text style={[styles.title, { color: palette.text }]}>
+          Account &amp; Settings
+        </Text>
       </View>
 
       <ScrollView contentContainerStyle={styles.body}>
+        {/* SSE Accounts Login / Profile Card */}
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <View style={styles.sectionHeader}>
+            <Ionicons name="shield-checkmark" size={18} color={palette.primary} />
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              SSE Account
+            </Text>
+          </View>
+
+          {authLoading ? (
+            <View style={{ paddingVertical: 14, alignItems: "center" }}>
+              <ActivityIndicator color={palette.primary} />
+            </View>
+          ) : user ? (
+            <View style={{ gap: 14 }}>
+              <View style={styles.profileRow}>
+                {user.image ? (
+                  <Image source={{ uri: user.image }} style={styles.avatar} />
+                ) : (
+                  <View
+                    style={[
+                      styles.avatarFallback,
+                      { backgroundColor: palette.primarySoft },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 20,
+                        fontWeight: "800",
+                        color: palette.primary,
+                      }}
+                    >
+                      {(user.name || "S").slice(0, 1).toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Text style={[styles.profileName, { color: palette.text }]}>
+                      {user.name}
+                    </Text>
+                    {user.isAdmin && (
+                      <View
+                        style={[
+                          styles.roleBadge,
+                          { backgroundColor: palette.primarySoft },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            fontWeight: "800",
+                            color: palette.primary,
+                          }}
+                        >
+                          ADMIN
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  {user.username && (
+                    <Text style={{ fontSize: 12, color: palette.textMuted }}>
+                      @{user.username}
+                    </Text>
+                  )}
+                  <Text style={{ fontSize: 11, color: palette.textMuted, marginTop: 2 }}>
+                    {user.email}
+                  </Text>
+                </View>
+              </View>
+
+              <Pressable
+                onPress={() =>
+                  Alert.alert("Sign Out?", "Sign out of your SSE Account on this device?", [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Sign Out", style: "destructive", onPress: () => void signOut() },
+                  ])
+                }
+                style={[
+                  styles.outlineBtn,
+                  { borderColor: palette.danger, backgroundColor: palette.dangerSoft },
+                ]}
+              >
+                <Ionicons name="log-out-outline" size={16} color={palette.danger} />
+                <Text style={{ fontSize: 13, fontWeight: "700", color: palette.danger }}>
+                  Sign Out
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ gap: 12 }}>
+              <Text style={{ fontSize: 13, color: palette.textMuted, lineHeight: 19 }}>
+                Sign in with your SSE Account to sync downloads, access pre-release builds, and manage your SSE ecosystem apps.
+              </Text>
+              <Pressable
+                onPress={() => void signInWithSSE()}
+                style={[styles.primaryBtn, { backgroundColor: palette.primary }]}
+              >
+                <Ionicons name="log-in-outline" size={18} color="#ffffff" />
+                <Text style={styles.primaryBtnText}>Sign in with SSE Accounts</Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+
         {/* Appearance */}
         <View
           style={[
@@ -61,7 +170,9 @@ export default function SettingsScreen() {
             { backgroundColor: palette.surface, borderColor: palette.border },
           ]}
         >
-          <Text style={[styles.cardTitle, { color: palette.text }]}>Appearance</Text>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>
+            Appearance
+          </Text>
           <View style={styles.themeRow}>
             {themes.map((t) => {
               const active = themePref === t.id;
@@ -72,7 +183,9 @@ export default function SettingsScreen() {
                   style={[
                     styles.themeBtn,
                     {
-                      backgroundColor: active ? palette.primarySoft : palette.surfaceMuted,
+                      backgroundColor: active
+                        ? palette.primarySoft
+                        : palette.surfaceMuted,
                       borderColor: active ? palette.primary : palette.border,
                     },
                   ]}
@@ -97,7 +210,7 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* Server Endpoint */}
+        {/* Built-in APK Installer & Storage */}
         <View
           style={[
             styles.card,
@@ -105,76 +218,77 @@ export default function SettingsScreen() {
           ]}
         >
           <Text style={[styles.cardTitle, { color: palette.text }]}>
-            SSE Store Server URL
+            Built-in APK Installer
           </Text>
-          <Text style={{ fontSize: 12, color: palette.textMuted }}>
-            Points directly to your deployed SSE Store website API.
+          <Text style={{ fontSize: 12, color: palette.textMuted, lineHeight: 18 }}>
+            Enable "Install unknown apps" for SSE Store so one-tap installs and updates work smoothly without interruptions.
           </Text>
-
-          <TextInput
-            value={draftUrl}
-            onChangeText={setDraftUrl}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder={DEFAULT_API_BASE_URL}
-            placeholderTextColor={palette.textMuted}
+          <Pressable
+            onPress={() => void openUnknownSourcesSettings()}
             style={[
-              styles.input,
-              {
-                backgroundColor: palette.surfaceMuted,
-                borderColor: palette.border,
-                color: palette.text,
-              },
+              styles.outlineBtn,
+              { borderColor: palette.border, backgroundColor: palette.surfaceMuted },
             ]}
-          />
+          >
+            <Ionicons name="construct-outline" size={16} color={palette.text} />
+            <Text style={{ fontSize: 13, fontWeight: "700", color: palette.text }}>
+              Manage Install Permission
+            </Text>
+          </Pressable>
 
-          <View style={styles.btnRow}>
+          {downloads.length > 0 && (
             <Pressable
-              disabled={testing}
-              onPress={() => void handleSaveAndTest()}
-              style={[styles.saveBtn, { backgroundColor: palette.primary }]}
-            >
-              <Text style={styles.saveText}>
-                {testing ? "Testing..." : "Save & Test Connection"}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setDraftUrl(DEFAULT_API_BASE_URL);
-                void setApiBaseUrl(DEFAULT_API_BASE_URL);
-                setStatusMsg(null);
-              }}
+              onPress={() =>
+                Alert.alert(
+                  "Clear APK Cache?",
+                  `Remove ${downloads.length} cached APK file(s)?`,
+                  [
+                    { text: "Cancel", style: "cancel" },
+                    {
+                      text: "Clear",
+                      style: "destructive",
+                      onPress: () => void clearAllCache(),
+                    },
+                  ]
+                )
+              }
               style={[
-                styles.resetBtn,
+                styles.outlineBtn,
                 { borderColor: palette.border, backgroundColor: palette.surfaceMuted },
               ]}
             >
-              <Text style={{ fontSize: 12, fontWeight: "600", color: palette.text }}>
-                Reset
+              <Ionicons name="trash-outline" size={16} color={palette.textMuted} />
+              <Text style={{ fontSize: 13, fontWeight: "600", color: palette.text }}>
+                Clear Cached APKs ({downloads.length})
               </Text>
             </Pressable>
-          </View>
-
-          {statusMsg && (
-            <Text style={{ fontSize: 12, color: palette.primary, fontWeight: "600" }}>
-              {statusMsg}
-            </Text>
           )}
         </View>
 
-        {/* About */}
+        {/* About SSE Store */}
         <View
           style={[
             styles.card,
             { backgroundColor: palette.surface, borderColor: palette.border },
           ]}
         >
-          <Text style={[styles.cardTitle, { color: palette.text }]}>
-            SSE Store
-          </Text>
-          <Text style={{ fontSize: 12, color: palette.textMuted }}>
-            Version 1.0.0 · Native Bento UI · Expo Android Client
-          </Text>
+          <View style={styles.aboutRow}>
+            <Image
+              source={require("../../assets/icon.png")}
+              style={styles.aboutIcon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                SSE Store
+              </Text>
+              <Text style={{ fontSize: 12, color: palette.textMuted, marginTop: 2 }}>
+                Version {STORE_APP_VERSION} · Official SSE Android App Store
+              </Text>
+              <Text style={{ fontSize: 11, color: palette.textMuted, marginTop: 2 }}>
+                Package: sse.world.store
+              </Text>
+            </View>
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -189,9 +303,39 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   title: { fontSize: 20, fontWeight: "800" },
-  body: { padding: 16, gap: 14 },
-  card: { borderRadius: 16, borderWidth: 1, padding: 16, gap: 10 },
-  cardTitle: { fontSize: 15, fontWeight: "700" },
+  body: { padding: 16, gap: 14, paddingBottom: 36 },
+  card: { borderRadius: 18, borderWidth: 1, padding: 16, gap: 12 },
+  sectionHeader: { flexDirection: "row", alignItems: "center", gap: 7 },
+  cardTitle: { fontSize: 15, fontWeight: "800" },
+  profileRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  avatar: { width: 52, height: 52, borderRadius: 26 },
+  avatarFallback: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  profileName: { fontSize: 16, fontWeight: "800" },
+  roleBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
+  primaryBtn: {
+    height: 46,
+    borderRadius: 13,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  primaryBtnText: { color: "#ffffff", fontSize: 14, fontWeight: "700" },
+  outlineBtn: {
+    height: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
   themeRow: { flexDirection: "row", gap: 8 },
   themeBtn: {
     flex: 1,
@@ -203,28 +347,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  input: {
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    fontSize: 13,
-  },
-  btnRow: { flexDirection: "row", gap: 8 },
-  saveBtn: {
-    flex: 1,
-    height: 42,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  saveText: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
-  resetBtn: {
-    paddingHorizontal: 16,
-    height: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  aboutRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  aboutIcon: { width: 46, height: 46, borderRadius: 12 },
 });

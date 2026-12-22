@@ -1,53 +1,162 @@
-import type { ApkAppDTO, ReleaseBuildDTO, VersionGroup } from "../types/apk";
+import type {
+  ApkAppDTO,
+  ApkUser,
+  ReleaseBuildDTO,
+  VersionGroup,
+} from "../types/apk";
 
-export const DEFAULT_API_BASE_URL = "https://sse-stores.vercel.app";
+export const API_BASE_URL = "https://sse-stores.vercel.app";
+export const APP_SCHEME = "sse.world.store";
+export const STORE_APP_VERSION = "2.0.0";
 
-export function normalizeBaseUrl(raw: string): string {
-  const cleaned = (raw || DEFAULT_API_BASE_URL).trim().replace(/\/+$/, "");
-  return /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+function normalizeRelease(raw: any): ReleaseBuildDTO {
+  return {
+    id: String(raw?.id || ""),
+    version: String(raw?.version || "1.0.0").replace(/^v/i, ""),
+    platform: raw?.platform || "android",
+    fileFormat: String(raw?.fileFormat || "apk").toLowerCase(),
+    arch: String(raw?.arch || "universal"),
+    edition: String(raw?.edition || "Standard"),
+    fileName: String(raw?.fileName || "app.apk"),
+    fileSize: String(raw?.fileSize || raw?.fileSizeLabel || "—"),
+    sha256: typeof raw?.sha256 === "string" && raw.sha256.trim() ? raw.sha256.trim() : null,
+    minOsVersion:
+      typeof raw?.minOsVersion === "string" && raw.minOsVersion.trim()
+        ? raw.minOsVersion.trim()
+        : null,
+    changelog: String(raw?.changelog || ""),
+    createdAt: String(raw?.createdAt || new Date().toISOString()),
+    isLatest: Boolean(raw?.isLatest),
+    isPrerelease: Boolean(raw?.isPrerelease),
+    isDeprecated: Boolean(raw?.isDeprecated),
+    deprecationReason: raw?.deprecationReason || null,
+    downloadCount: Number(raw?.downloadCount ?? raw?.downloadsCount ?? 0),
+    source: raw?.source === "github" ? "github" : "manual",
+  };
 }
 
-export async function fetchApps(baseUrl: string): Promise<ApkAppDTO[]> {
-  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/apps`, {
-    headers: { Accept: "application/json" },
-  });
+function normalizeApp(raw: any): ApkAppDTO {
+  const releases = Array.isArray(raw?.releases)
+    ? raw.releases.map(normalizeRelease)
+    : [];
+  return {
+    id: String(raw?.id || raw?.slug || ""),
+    slug: String(raw?.slug || ""),
+    name: String(raw?.name || "SSE App"),
+    tagline: String(raw?.tagline || ""),
+    description: String(raw?.description || ""),
+    whatsNew: String(raw?.whatsNew || ""),
+    packageName:
+      typeof raw?.packageName === "string" && raw.packageName.trim()
+        ? raw.packageName.trim()
+        : null,
+    minAndroidVersion:
+      typeof raw?.minAndroidVersion === "string" && raw.minAndroidVersion.trim()
+        ? raw.minAndroidVersion.trim()
+        : null,
+    developerName: String(raw?.developerName || "SSE World Labs"),
+    contentRating: String(raw?.contentRating || "Everyone"),
+    releasedAt:
+      typeof raw?.releasedAt === "string" && raw.releasedAt.trim()
+        ? raw.releasedAt.trim()
+        : null,
+    tags: Array.isArray(raw?.tags) ? raw.tags.map(String).filter(Boolean) : [],
+    category: String(raw?.category || "SSE App"),
+    icon:
+      typeof raw?.icon === "string" && raw.icon.trim()
+        ? raw.icon.trim()
+        : typeof raw?.iconUrl === "string" && raw.iconUrl.trim()
+          ? raw.iconUrl.trim()
+          : null,
+    iconSvg:
+      typeof raw?.iconSvg === "string" && raw.iconSvg.trim()
+        ? raw.iconSvg.trim()
+        : null,
+    accent:
+      typeof raw?.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.accent)
+        ? raw.accent
+        : typeof raw?.accentColor === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.accentColor)
+          ? raw.accentColor
+          : "#10b981",
+    websiteUrl:
+      typeof raw?.websiteUrl === "string" && raw.websiteUrl.trim()
+        ? raw.websiteUrl.trim()
+        : null,
+    githubUrl:
+      typeof raw?.githubUrl === "string" && raw.githubUrl.trim()
+        ? raw.githubUrl.trim()
+        : typeof raw?.repoUrl === "string" && raw.repoUrl.trim()
+          ? raw.repoUrl.trim()
+          : null,
+    screenshots: Array.isArray(raw?.screenshots)
+      ? raw.screenshots.map(String).filter(Boolean)
+      : [],
+    availablePlatforms: Array.isArray(raw?.availablePlatforms)
+      ? raw.availablePlatforms
+      : ["android"],
+    releaseNotes:
+      raw?.releaseNotes && typeof raw.releaseNotes === "object"
+        ? raw.releaseNotes
+        : {},
+    deprecatedVersions: Array.isArray(raw?.deprecatedVersions)
+      ? raw.deprecatedVersions.map(String)
+      : [],
+    featured: Boolean(raw?.featured),
+    recommended: Boolean(raw?.recommended),
+    totalDownloads: Number(raw?.totalDownloads || 0),
+    createdAt: String(raw?.createdAt || new Date().toISOString()),
+    updatedAt: String(raw?.updatedAt || new Date().toISOString()),
+    githubSync: raw?.githubSync || null,
+    releases,
+  };
+}
+
+export async function fetchApps(token?: string | null): Promise<ApkAppDTO[]> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${API_BASE_URL}/api/apps`, { headers });
   if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
   const data = await res.json();
-  return Array.isArray(data?.apps) ? data.apps : [];
+  const list = Array.isArray(data?.apps) ? data.apps : [];
+  return list.map(normalizeApp);
 }
 
 export async function fetchAppBySlug(
-  baseUrl: string,
-  slug: string
+  slug: string,
+  token?: string | null
 ): Promise<ApkAppDTO> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(
-    `${normalizeBaseUrl(baseUrl)}/api/apps/${encodeURIComponent(slug)}`,
-    { headers: { Accept: "application/json" } }
+    `${API_BASE_URL}/api/apps/${encodeURIComponent(slug)}`,
+    { headers }
   );
   if (!res.ok) throw new Error(`Could not load app (HTTP ${res.status})`);
   const data = await res.json();
   if (!data?.app) throw new Error("App not found");
-  return data.app;
+  return normalizeApp(data.app);
 }
 
-export async function checkServerHealth(baseUrl: string): Promise<{
-  ok: boolean;
-  version?: string;
-}> {
-  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/health`, {
-    headers: { Accept: "application/json" },
+export async function fetchCurrentUser(token: string): Promise<ApkUser | null> {
+  const res = await fetch(`${API_BASE_URL}/api/me`, {
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) return null;
   const data = await res.json();
-  return { ok: true, version: data?.version };
+  if (!data?.authenticated || !data?.user) return null;
+  return data.user as ApkUser;
 }
 
-export function buildDownloadUrl(
-  baseUrl: string,
-  slug: string,
-  releaseId: string
-): string {
-  return `${normalizeBaseUrl(baseUrl)}/api/download?slug=${encodeURIComponent(slug)}&releaseId=${encodeURIComponent(releaseId)}`;
+export function buildMobileLoginUrl(): string {
+  const redirect = `${APP_SCHEME}://auth`;
+  return `${API_BASE_URL}/api/auth/login?mobile=1&redirect=${encodeURIComponent(redirect)}`;
+}
+
+export function buildDownloadUrl(slug: string, releaseId: string): string {
+  return `${API_BASE_URL}/api/download?slug=${encodeURIComponent(slug)}&releaseId=${encodeURIComponent(releaseId)}`;
 }
 
 export function compareVersionsDesc(a: string, b: string): number {
@@ -65,6 +174,11 @@ export function compareVersionsDesc(a: string, b: string): number {
   const bHasPre = (b || "").includes("-");
   if (aHasPre !== bHasPre) return aHasPre ? 1 : -1;
   return (b || "").localeCompare(a || "");
+}
+
+export function isNewerVersion(candidate: string, current: string): boolean {
+  if (!candidate || !current) return false;
+  return compareVersionsDesc(candidate, current) < 0;
 }
 
 export function pickBestAndroidRelease(
@@ -93,7 +207,8 @@ export function pickBestAndroidRelease(
 }
 
 export function groupReleasesByVersion(
-  releases: ReleaseBuildDTO[]
+  releases: ReleaseBuildDTO[],
+  releaseNotes?: Record<string, string>
 ): VersionGroup[] {
   const map = new Map<string, VersionGroup>();
   for (const r of releases) {
@@ -103,7 +218,7 @@ export function groupReleasesByVersion(
       g = {
         version: key,
         createdAt: r.createdAt,
-        changelog: r.changelog || "",
+        changelog: releaseNotes?.[key] || r.changelog || "",
         isLatest: Boolean(r.isLatest),
         isPrerelease: Boolean(r.isPrerelease),
         isDeprecated: Boolean(r.isDeprecated),
@@ -127,8 +242,8 @@ export function groupReleasesByVersion(
   });
 }
 
-export function formatShortDate(iso: string): string {
-  if (!iso) return "";
+export function formatShortDate(iso?: string | null): string {
+  if (!iso) return "—";
   try {
     return new Intl.DateTimeFormat("en-US", {
       month: "short",
@@ -136,6 +251,23 @@ export function formatShortDate(iso: string): string {
       year: "numeric",
     }).format(new Date(iso));
   } catch {
-    return iso.slice(0, 10);
+    return String(iso).slice(0, 10);
   }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatSpeed(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "";
+  return `${formatBytes(bps)}/s`;
 }

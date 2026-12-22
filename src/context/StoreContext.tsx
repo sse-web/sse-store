@@ -4,27 +4,37 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
-import { Alert, Platform, useColorScheme } from "react-native";
+import { Alert, Linking, Platform, useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Haptics from "expo-haptics";
+import * as ExpoLinking from "expo-linking";
 import type {
+  ActiveDownloadState,
   ApkAppDTO,
+  ApkUser,
   DownloadedApkRecord,
+  InstalledAppRecord,
+  PendingUpdateItem,
   ReleaseBuildDTO,
 } from "../types/apk";
 import {
-  DEFAULT_API_BASE_URL,
+  APP_SCHEME,
   buildDownloadUrl,
-  normalizeBaseUrl,
+  buildMobileLoginUrl,
+  fetchApps,
+  fetchCurrentUser,
+  isNewerVersion,
+  pickBestAndroidRelease,
 } from "../lib/api";
 
 export type ThemePreference = "dark" | "light" | "system";
 
-export interface BentoPalette {
+export interface StorePalette {
   isDark: boolean;
   bg: string;
   surface: string;
@@ -38,13 +48,15 @@ export interface BentoPalette {
   dangerSoft: string;
   warning: string;
   warningSoft: string;
+  blue: string;
+  blueSoft: string;
 }
 
-const DARK_PALETTE: BentoPalette = {
+const DARK_PALETTE: StorePalette = {
   isDark: true,
-  bg: "#0b0c10",
-  surface: "#161820",
-  surfaceMuted: "#1e212b",
+  bg: "#090b10",
+  surface: "#131620",
+  surfaceMuted: "#1c202e",
   border: "rgba(255,255,255,0.08)",
   text: "#f8fafc",
   textMuted: "#94a3b8",
@@ -54,82 +66,221 @@ const DARK_PALETTE: BentoPalette = {
   dangerSoft: "rgba(239,68,68,0.16)",
   warning: "#f59e0b",
   warningSoft: "rgba(245,158,11,0.16)",
+  blue: "#38bdf8",
+  blueSoft: "rgba(56,189,248,0.15)",
 };
 
-const LIGHT_PALETTE: BentoPalette = {
+const LIGHT_PALETTE: StorePalette = {
   isDark: false,
-  bg: "#f8fafc",
+  bg: "#f6f8fb",
   surface: "#ffffff",
-  surfaceMuted: "#f1f5f9",
+  surfaceMuted: "#eef2f6",
   border: "rgba(15,23,42,0.09)",
   text: "#0f172a",
   textMuted: "#64748b",
-  primary: "#10b981",
-  primarySoft: "rgba(16,185,129,0.12)",
+  primary: "#059669",
+  primarySoft: "rgba(5,150,105,0.12)",
   danger: "#dc2626",
   dangerSoft: "rgba(220,38,38,0.12)",
   warning: "#d97706",
   warningSoft: "rgba(217,119,6,0.12)",
+  blue: "#0284c7",
+  blueSoft: "rgba(2,132,199,0.12)",
 };
 
-const KEY_API_URL = "@sse_apk_api_url";
-const KEY_THEME = "@sse_apk_theme";
-const KEY_DOWNLOADS = "@sse_apk_downloads";
+const KEY_THEME = "@sse_store_theme";
+const KEY_DOWNLOADS = "@sse_store_downloads";
+const KEY_INSTALLED = "@sse_store_installed_apps";
+const KEY_AUTH_TOKEN = "@sse_store_auth_token";
+const KEY_AUTH_USER = "@sse_store_auth_user";
 
 interface StoreContextValue {
-  apiBaseUrl: string;
-  setApiBaseUrl: (url: string) => Promise<void>;
+  // Catalog
+  apps: ApkAppDTO[];
+  catalogLoading: boolean;
+  catalogError: string | null;
+  refreshCatalog: () => Promise<void>;
+
+  // Auth (SSE Accounts)
+  user: ApkUser | null;
+  authToken: string | null;
+  authLoading: boolean;
+  signInWithSSE: () => Promise<void>;
+  signOut: () => Promise<void>;
+
+  // Theme
   themePref: ThemePreference;
   setThemePref: (pref: ThemePreference) => Promise<void>;
-  palette: BentoPalette;
+  palette: StorePalette;
+
+  // Downloads & Built-in APK Installer
   downloads: DownloadedApkRecord[];
-  activeDownloadId: string | null;
-  downloadProgress: number;
+  activeDownload: ActiveDownloadState | null;
   downloadAndInstall: (app: ApkAppDTO, release: ReleaseBuildDTO) => Promise<void>;
+  cancelActiveDownload: () => Promise<void>;
   installLocalApk: (record: DownloadedApkRecord) => Promise<void>;
   deleteLocalApk: (id: string) => Promise<void>;
+  clearAllCache: () => Promise<void>;
+  openUnknownSourcesSettings: () => Promise<void>;
+
+  // Installed SSE App Manager & Updates
+  installedApps: Record<string, InstalledAppRecord>;
+  pendingUpdates: PendingUpdateItem[];
+  removeTrackedApp: (slug: string) => Promise<void>;
+  openInstalledApp: (packageName?: string | null) => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
-  const [apiBaseUrl, setApiBaseUrlState] = useState(DEFAULT_API_BASE_URL);
+  const [apps, setApps] = useState<ApkAppDTO[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
   const [themePref, setThemePrefState] = useState<ThemePreference>("dark");
   const [downloads, setDownloads] = useState<DownloadedApkRecord[]>([]);
-  const [activeDownloadId, setActiveDownloadId] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [installedApps, setInstalledApps] = useState<Record<string, InstalledAppRecord>>({});
+  const [activeDownload, setActiveDownload] = useState<ActiveDownloadState | null>(null);
 
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<ApkUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  const downloadTaskRef = useRef<FileSystem.DownloadResumable | null>(null);
+  const speedTrackerRef = useRef<{ lastTime: number; lastBytes: number }>({
+    lastTime: 0,
+    lastBytes: 0,
+  });
+
+  // Load persisted state
   useEffect(() => {
     (async () => {
       try {
-        const [savedUrl, savedTheme, savedDownloads] = await Promise.all([
-          AsyncStorage.getItem(KEY_API_URL),
-          AsyncStorage.getItem(KEY_THEME),
-          AsyncStorage.getItem(KEY_DOWNLOADS),
-        ]);
-        if (savedUrl) setApiBaseUrlState(normalizeBaseUrl(savedUrl));
-        if (
-          savedTheme === "dark" ||
-          savedTheme === "light" ||
-          savedTheme === "system"
-        ) {
+        const [savedTheme, savedDownloads, savedInstalled, savedToken, savedUser] =
+          await Promise.all([
+            AsyncStorage.getItem(KEY_THEME),
+            AsyncStorage.getItem(KEY_DOWNLOADS),
+            AsyncStorage.getItem(KEY_INSTALLED),
+            AsyncStorage.getItem(KEY_AUTH_TOKEN),
+            AsyncStorage.getItem(KEY_AUTH_USER),
+          ]);
+
+        if (savedTheme === "dark" || savedTheme === "light" || savedTheme === "system") {
           setThemePrefState(savedTheme);
         }
         if (savedDownloads) {
-          const parsed: DownloadedApkRecord[] = JSON.parse(savedDownloads);
+          const parsed = JSON.parse(savedDownloads);
           if (Array.isArray(parsed)) setDownloads(parsed);
+        }
+        if (savedInstalled) {
+          const parsed = JSON.parse(savedInstalled);
+          if (parsed && typeof parsed === "object") setInstalledApps(parsed);
+        }
+        if (savedUser) {
+          try {
+            setUser(JSON.parse(savedUser));
+          } catch {
+            /* ignore */
+          }
+        }
+        if (savedToken) {
+          setAuthToken(savedToken);
+          const freshUser = await fetchCurrentUser(savedToken).catch(() => null);
+          if (freshUser) {
+            setUser(freshUser);
+            await AsyncStorage.setItem(KEY_AUTH_USER, JSON.stringify(freshUser));
+          }
         }
       } catch {
         /* ignore storage read errors */
+      } finally {
+        setAuthLoading(false);
       }
     })();
   }, []);
 
-  const setApiBaseUrl = useCallback(async (url: string) => {
-    const normalized = normalizeBaseUrl(url);
-    setApiBaseUrlState(normalized);
-    await AsyncStorage.setItem(KEY_API_URL, normalized);
+  // Handle SSE Accounts OAuth deep-link callback: sse.world.store://auth?token=...
+  const handleAuthDeepLink = useCallback(async (url: string | null) => {
+    if (!url || !url.startsWith(`${APP_SCHEME}://auth`)) return;
+    try {
+      const parsed = ExpoLinking.parse(url);
+      const token =
+        typeof parsed.queryParams?.token === "string"
+          ? parsed.queryParams.token
+          : null;
+      const err =
+        typeof parsed.queryParams?.error === "string"
+          ? parsed.queryParams.error
+          : null;
+
+      if (err) {
+        Alert.alert("Sign-In Error", err);
+        return;
+      }
+      if (!token) return;
+
+      setAuthLoading(true);
+      setAuthToken(token);
+      await AsyncStorage.setItem(KEY_AUTH_TOKEN, token);
+
+      const profile = await fetchCurrentUser(token);
+      if (profile) {
+        setUser(profile);
+        await AsyncStorage.setItem(KEY_AUTH_USER, JSON.stringify(profile));
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+          () => {}
+        );
+      } else {
+        Alert.alert("Sign-In Incomplete", "Could not verify your SSE Account session.");
+      }
+    } catch {
+      /* ignore malformed deep link */
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    ExpoLinking.getInitialURL().then((u) => void handleAuthDeepLink(u));
+    const sub = ExpoLinking.addEventListener("url", (event) => {
+      void handleAuthDeepLink(event.url);
+    });
+    return () => sub.remove();
+  }, [handleAuthDeepLink]);
+
+  const refreshCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const list = await fetchApps(authToken);
+      setApps(list);
+    } catch (err: unknown) {
+      setCatalogError(err instanceof Error ? err.message : "Could not reach SSE Store");
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [authToken]);
+
+  useEffect(() => {
+    void refreshCatalog();
+  }, [refreshCatalog]);
+
+  const signInWithSSE = useCallback(async () => {
+    try {
+      await Linking.openURL(buildMobileLoginUrl());
+    } catch {
+      Alert.alert("Browser Error", "Could not open browser for SSE Accounts sign-in.");
+    }
+  }, []);
+
+  const signOut = useCallback(async () => {
+    setAuthToken(null);
+    setUser(null);
+    await Promise.all([
+      AsyncStorage.removeItem(KEY_AUTH_TOKEN),
+      AsyncStorage.removeItem(KEY_AUTH_USER),
+    ]);
   }, []);
 
   const setThemePref = useCallback(async (pref: ThemePreference) => {
@@ -142,38 +293,76 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     await AsyncStorage.setItem(KEY_DOWNLOADS, JSON.stringify(next));
   }, []);
 
-  const installLocalApk = useCallback(async (record: DownloadedApkRecord) => {
-    const info = await FileSystem.getInfoAsync(record.localUri);
-    if (!info.exists) {
-      Alert.alert(
-        "File Missing",
-        "This APK was cleared from cache. Please download it again."
-      );
-      return;
-    }
+  const persistInstalled = useCallback(
+    async (next: Record<string, InstalledAppRecord>) => {
+      setInstalledApps(next);
+      await AsyncStorage.setItem(KEY_INSTALLED, JSON.stringify(next));
+    },
+    []
+  );
 
-    if (Platform.OS !== "android") {
-      Alert.alert(
-        "Android Only",
-        "Direct APK installation is supported on Android devices."
-      );
-      return;
-    }
-
+  const openUnknownSourcesSettings = useCallback(async () => {
+    if (Platform.OS !== "android") return;
     try {
-      const contentUri = await FileSystem.getContentUriAsync(record.localUri);
-      await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-        data: contentUri,
-        type: "application/vnd.android.package-archive",
-        flags: 1 | 268435456, // FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK
-      });
-    } catch (err: unknown) {
-      Alert.alert(
-        "Installer Error",
-        err instanceof Error
-          ? err.message
-          : "Enable 'Install unknown apps' for SSE Store in Android settings."
+      await IntentLauncher.startActivityAsync(
+        "android.settings.MANAGE_UNKNOWN_APP_SOURCES",
+        { data: `package:${APP_SCHEME}` }
       );
+    } catch {
+      await Linking.openSettings().catch(() => {});
+    }
+  }, []);
+
+  const installLocalApk = useCallback(
+    async (record: DownloadedApkRecord) => {
+      const info = await FileSystem.getInfoAsync(record.localUri);
+      if (!info.exists) {
+        Alert.alert(
+          "APK Missing",
+          "This APK was cleared from device cache. Please download it again."
+        );
+        return;
+      }
+
+      if (Platform.OS !== "android") {
+        Alert.alert("Android Only", "Direct APK installation is supported on Android.");
+        return;
+      }
+
+      try {
+        const contentUri = await FileSystem.getContentUriAsync(record.localUri);
+        await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+          data: contentUri,
+          type: "application/vnd.android.package-archive",
+          flags: 1 | 268435456, // FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK
+        });
+      } catch {
+        Alert.alert(
+          "Allow Unknown Apps",
+          "Grant 'Install unknown apps' permission to SSE Store so it can install & update SSE apps.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Open Settings",
+              onPress: () => void openUnknownSourcesSettings(),
+            },
+          ]
+        );
+      }
+    },
+    [openUnknownSourcesSettings]
+  );
+
+  const cancelActiveDownload = useCallback(async () => {
+    try {
+      if (downloadTaskRef.current) {
+        await downloadTaskRef.current.cancelAsync();
+      }
+    } catch {
+      /* ignore cancel error */
+    } finally {
+      downloadTaskRef.current = null;
+      setActiveDownload(null);
     }
   }, []);
 
@@ -182,53 +371,99 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (release.isDeprecated) {
         Alert.alert(
           "Deprecated Version",
-          "This build has been deprecated and cannot be downloaded."
+          release.deprecationReason || "This build is deprecated and blocked."
         );
         return;
       }
-      if (activeDownloadId) {
-        Alert.alert("Download in Progress", "Please wait for the current download to finish.");
+      if (activeDownload) {
+        Alert.alert(
+          "Download in Progress",
+          `Downloading ${activeDownload.appName} v${activeDownload.version}. Cancel it first to start another.`
+        );
         return;
       }
 
       const dir = `${FileSystem.cacheDirectory}sse-apks/`;
       await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
 
-      const safeFileName = (release.fileName || `${app.slug}-v${release.version}.apk`).replace(
-        /[^a-zA-Z0-9._-]/g,
-        "_"
-      );
+      const safeFileName = (
+        release.fileName || `${app.slug}-v${release.version}.apk`
+      ).replace(/[^a-zA-Z0-9._-]/g, "_");
       const destUri = `${dir}${safeFileName}`;
-      const remoteUrl = buildDownloadUrl(apiBaseUrl, app.slug, release.id);
+      const remoteUrl = buildDownloadUrl(app.slug, release.id);
 
-      setActiveDownloadId(release.id);
-      setDownloadProgress(0);
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      speedTrackerRef.current = { lastTime: Date.now(), lastBytes: 0 };
+      setActiveDownload({
+        appSlug: app.slug,
+        appName: app.name,
+        releaseId: release.id,
+        version: release.version,
+        fileName: release.fileName,
+        progress: 0,
+        bytesWritten: 0,
+        totalBytes: 0,
+        speedBps: 0,
+        stage: "connecting",
+      });
 
       try {
-        const downloadResumable = FileSystem.createDownloadResumable(
+        const task = FileSystem.createDownloadResumable(
           remoteUrl,
           destUri,
-          {},
-          (progress) => {
-            if (progress.totalBytesExpectedToWrite > 0) {
-              setDownloadProgress(
-                Math.min(
-                  1,
-                  progress.totalBytesWritten / progress.totalBytesExpectedToWrite
-                )
-              );
+          { headers },
+          (p) => {
+            const now = Date.now();
+            const dt = (now - speedTrackerRef.current.lastTime) / 1000;
+            let speed = 0;
+            if (dt >= 0.25) {
+              const db = p.totalBytesWritten - speedTrackerRef.current.lastBytes;
+              speed = Math.max(0, db / dt);
+              speedTrackerRef.current = {
+                lastTime: now,
+                lastBytes: p.totalBytesWritten,
+              };
             }
+            const ratio =
+              p.totalBytesExpectedToWrite > 0
+                ? Math.min(1, p.totalBytesWritten / p.totalBytesExpectedToWrite)
+                : 0;
+            setActiveDownload((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    stage: "downloading",
+                    progress: ratio,
+                    bytesWritten: p.totalBytesWritten,
+                    totalBytes: Math.max(0, p.totalBytesExpectedToWrite),
+                    speedBps: speed > 0 ? speed : prev.speedBps,
+                  }
+                : null
+            );
           }
         );
 
-        const result = await downloadResumable.downloadAsync();
-        if (!result || (result.status !== 200 && result.status !== 206)) {
+        downloadTaskRef.current = task;
+        const result = await task.downloadAsync();
+        downloadTaskRef.current = null;
+
+        // If user cancelled, result is undefined
+        if (!result) {
+          return;
+        }
+        if (result.status !== 200 && result.status !== 206) {
           throw new Error(
-            result?.status === 403
-              ? "This version is deprecated and blocked by the server."
-              : `Download failed (HTTP ${result?.status || "error"})`
+            result.status === 403
+              ? "This version is deprecated and blocked by SSE Store."
+              : `Download failed (HTTP ${result.status})`
           );
         }
+
+        setActiveDownload((prev) =>
+          prev ? { ...prev, progress: 1, stage: "installing" } : null
+        );
 
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
           () => {}
@@ -240,28 +475,62 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           appName: app.name,
           version: release.version,
           fileName: release.fileName,
-          fileSizeLabel: release.fileSizeLabel,
+          fileSize: release.fileSize,
           localUri: result.uri,
           downloadedAt: new Date().toISOString(),
-          accentColor: app.accentColor || "#10b981",
-          iconUrl: app.iconUrl || "",
+          accent: app.accent || "#10b981",
+          icon: app.icon,
+          iconSvg: app.iconSvg,
+          sha256: release.sha256,
         };
 
-        const filtered = downloads.filter((d) => d.id !== record.id);
-        await persistDownloads([record, ...filtered].slice(0, 30));
+        const nextDownloads = [
+          record,
+          ...downloads.filter((d) => d.id !== record.id),
+        ].slice(0, 40);
+        await persistDownloads(nextDownloads);
+
+        // Track as installed/managed SSE app for Update Manager
+        const nextInstalled: Record<string, InstalledAppRecord> = {
+          ...installedApps,
+          [app.slug]: {
+            slug: app.slug,
+            appName: app.name,
+            packageName: app.packageName || `sse.world.${app.slug}`,
+            installedVersion: release.version,
+            installedReleaseId: release.id,
+            installedAt: new Date().toISOString(),
+            accent: app.accent || "#10b981",
+            icon: app.icon,
+            iconSvg: app.iconSvg,
+          },
+        };
+        await persistInstalled(nextInstalled);
 
         await installLocalApk(record);
       } catch (err: unknown) {
+        if (downloadTaskRef.current === null) {
+          // Was cancelled by user
+          return;
+        }
         Alert.alert(
           "Download Failed",
           err instanceof Error ? err.message : "Could not download APK."
         );
       } finally {
-        setActiveDownloadId(null);
-        setDownloadProgress(0);
+        downloadTaskRef.current = null;
+        setActiveDownload(null);
       }
     },
-    [activeDownloadId, apiBaseUrl, downloads, installLocalApk, persistDownloads]
+    [
+      activeDownload,
+      authToken,
+      downloads,
+      installLocalApk,
+      installedApps,
+      persistDownloads,
+      persistInstalled,
+    ]
   );
 
   const deleteLocalApk = useCallback(
@@ -277,7 +546,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [downloads, persistDownloads]
   );
 
-  const palette = useMemo<BentoPalette>(() => {
+  const clearAllCache = useCallback(async () => {
+    const dir = `${FileSystem.cacheDirectory}sse-apks/`;
+    await FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => {});
+    await persistDownloads([]);
+  }, [persistDownloads]);
+
+  const removeTrackedApp = useCallback(
+    async (slug: string) => {
+      const next = { ...installedApps };
+      delete next[slug];
+      await persistInstalled(next);
+    },
+    [installedApps, persistInstalled]
+  );
+
+  const openInstalledApp = useCallback(async (packageName?: string | null) => {
+    if (!packageName || Platform.OS !== "android") return;
+    try {
+      await Linking.openURL(`${packageName}://`);
+    } catch {
+      Alert.alert(
+        "App Installed",
+        `Open ${packageName} from your Android app drawer.`
+      );
+    }
+  }, []);
+
+  // Compute pending updates across all tracked SSE apps
+  const pendingUpdates = useMemo<PendingUpdateItem[]>(() => {
+    const list: PendingUpdateItem[] = [];
+    for (const app of apps) {
+      const inst = installedApps[app.slug];
+      if (!inst) continue;
+      const best = pickBestAndroidRelease(app.releases);
+      if (best && isNewerVersion(best.version, inst.installedVersion)) {
+        list.push({ app, installed: inst, latestRelease: best });
+      }
+    }
+    return list;
+  }, [apps, installedApps]);
+
+  const palette = useMemo<StorePalette>(() => {
     const dark =
       themePref === "dark" ||
       (themePref === "system" && systemScheme !== "light");
@@ -287,17 +597,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   return (
     <StoreContext.Provider
       value={{
-        apiBaseUrl,
-        setApiBaseUrl,
+        apps,
+        catalogLoading,
+        catalogError,
+        refreshCatalog,
+        user,
+        authToken,
+        authLoading,
+        signInWithSSE,
+        signOut,
         themePref,
         setThemePref,
         palette,
         downloads,
-        activeDownloadId,
-        downloadProgress,
+        activeDownload,
         downloadAndInstall,
+        cancelActiveDownload,
         installLocalApk,
         deleteLocalApk,
+        clearAllCache,
+        openUnknownSourcesSettings,
+        installedApps,
+        pendingUpdates,
+        removeTrackedApp,
+        openInstalledApp,
       }}
     >
       {children}
