@@ -32,6 +32,7 @@ import { AppIcon } from "../../src/components/AppIcon";
 import { CircularDownloadRing } from "../../src/components/CircularDownloadRing";
 import type { ApkAppDTO, ReleaseBuildDTO } from "../../src/types/apk";
 
+type DetailTab = "details" | "download" | "older";
 type ChannelTab = "all" | "stable" | "prerelease" | "deprecated";
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
@@ -57,10 +58,13 @@ export default function AppDetailScreen() {
   const [loading, setLoading] = useState(!app);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<DetailTab>("details");
   const [channel, setChannel] = useState<ChannelTab>("all");
+  const [selectedEdition, setSelectedEdition] = useState<string>("all");
   const [expandedVersions, setExpandedVersions] = useState<Record<string, boolean>>({});
   const [qrRelease, setQrRelease] = useState<ReleaseBuildDTO | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+  const [showVariantPicker, setShowVariantPicker] = useState(false);
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -98,26 +102,56 @@ export default function AppDetailScreen() {
     [app]
   );
 
-  const filteredGroups = useMemo(() => {
-    return allGroups.filter((g) => {
+  const latestStableGroup = useMemo(
+    () =>
+      allGroups.find((g) => g.isLatest && !g.isPrerelease && !g.isDeprecated) ||
+      allGroups.find((g) => !g.isDeprecated) ||
+      allGroups[0] ||
+      null,
+    [allGroups]
+  );
+
+  // All active Android APKs for the latest version (e.g. Full + Lite)
+  const latestActiveVariants = useMemo(() => {
+    if (!app || !primaryBuild) return [];
+    const sameVersion = app.releases.filter(
+      (r) =>
+        r.version === primaryBuild.version &&
+        !r.isDeprecated &&
+        (r.platform === "android" || r.fileFormat === "apk")
+    );
+    return sameVersion.length > 0 ? sameVersion : [primaryBuild];
+  }, [app, primaryBuild]);
+
+  // Available editions in the latest release
+  const latestEditions = useMemo(() => {
+    if (!latestStableGroup) return [];
+    const set = new Set<string>();
+    for (const r of latestStableGroup.releases) {
+      if (!r.isDeprecated && r.edition) set.add(r.edition);
+    }
+    return Array.from(set);
+  }, [latestStableGroup]);
+
+  const filteredLatestReleases = useMemo(() => {
+    if (!latestStableGroup) return [];
+    return latestStableGroup.releases.filter((r) => {
+      if (selectedEdition !== "all" && (r.edition || "Standard") !== selectedEdition) {
+        return false;
+      }
+      return true;
+    });
+  }, [latestStableGroup, selectedEdition]);
+
+  const olderGroups = useMemo(() => {
+    const others = allGroups.filter((g) => g.version !== latestStableGroup?.version);
+    return others.filter((g) => {
       if (channel === "stable") return !g.isPrerelease && !g.isDeprecated;
       if (channel === "prerelease") return g.isPrerelease && !g.isDeprecated;
       if (channel === "deprecated") return g.isDeprecated;
       return true;
     });
-  }, [allGroups, channel]);
-
-  const latestGroup = useMemo(
-    () =>
-      filteredGroups.find((g) => g.isLatest && !g.isPrerelease && !g.isDeprecated) ||
-      null,
-    [filteredGroups]
-  );
-
-  const olderGroups = useMemo(
-    () => filteredGroups.filter((g) => g.version !== latestGroup?.version),
-    [filteredGroups, latestGroup]
-  );
+  }, [allGroups, latestStableGroup, channel]);
 
   const similarApps = useMemo(() => {
     if (!app) return [];
@@ -134,6 +168,15 @@ export default function AppDetailScreen() {
 
   const toggleAccordion = (ver: string) => {
     setExpandedVersions((prev) => ({ ...prev, [ver]: !prev[ver] }));
+  };
+
+  const handlePrimaryDownloadPress = () => {
+    if (!app || !primaryBuild || activeDownload) return;
+    if (latestActiveVariants.length > 1) {
+      setShowVariantPicker(true);
+    } else {
+      void downloadAndInstall(app, primaryBuild);
+    }
   };
 
   const handleShare = async () => {
@@ -168,12 +211,18 @@ export default function AppDetailScreen() {
     inst && primaryBuild && isNewerVersion(primaryBuild.version, inst.installedVersion)
   );
   const isDownloadingThis = activeDownload?.appSlug === app.slug;
+
+  // Always prioritize the latest release's changelog dynamically
   const effectiveWhatsNew =
+    latestStableGroup?.changelog?.trim() ||
+    (latestStableGroup && app.releaseNotes?.[latestStableGroup.version]?.trim()) ||
     app.whatsNew?.trim() ||
-    latestGroup?.changelog?.trim() ||
     "";
+
   const minAndroid =
     app.minAndroidVersion || primaryBuild?.minOsVersion || "Android 8.0+";
+
+  const olderCount = Math.max(0, allGroups.length - (latestStableGroup ? 1 : 0));
 
   return (
     <ScrollView
@@ -284,7 +333,7 @@ export default function AppDetailScreen() {
 
             <Pressable
               disabled={!primaryBuild || Boolean(activeDownload)}
-              onPress={() => primaryBuild && void downloadAndInstall(app, primaryBuild)}
+              onPress={handlePrimaryDownloadPress}
               style={[
                 styles.primaryBtn,
                 {
@@ -302,11 +351,17 @@ export default function AppDetailScreen() {
                   />
                   <Text style={styles.primaryBtnText} numberOfLines={1}>
                     {hasUpdate
-                      ? `Update to v${primaryBuild.version}`
+                      ? `Update v${primaryBuild.version}`
                       : inst
                         ? `Reinstall v${primaryBuild.version}`
                         : `Install v${primaryBuild.version}`}
+                    {latestActiveVariants.length > 1
+                      ? ` (${latestActiveVariants.length} APKs)`
+                      : ""}
                   </Text>
+                  {latestActiveVariants.length > 1 && (
+                    <Ionicons name="chevron-down" size={16} color="#ffffff" />
+                  )}
                 </>
               ) : (
                 <Text style={[styles.primaryBtnText, { color: palette.textMuted }]}>
@@ -376,468 +431,764 @@ export default function AppDetailScreen() {
         </View>
       </View>
 
-      {/* App Photos / Screenshots Carousel (supports data:image base64 + URLs) */}
-      {app.screenshots.length > 0 && (
-        <View style={{ gap: 10 }}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            Screenshots
-          </Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 10 }}
-          >
-            {app.screenshots.map((photo, idx) => (
-              <Pressable
-                key={idx}
-                onPress={() => setLightboxPhoto(photo)}
-                style={[
-                  styles.screenshotFrame,
-                  { backgroundColor: palette.surface, borderColor: palette.border },
-                ]}
-              >
-                <Image
-                  source={{ uri: photo }}
-                  style={styles.screenshotImg}
-                  resizeMode="cover"
-                />
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      )}
-
-      {/* What's New & Fixes */}
-      {Boolean(effectiveWhatsNew) && (
-        <View
-          style={[
-            styles.whatsNewCard,
-            { backgroundColor: palette.primarySoft, borderColor: `${palette.primary}55` },
-          ]}
-        >
-          <View style={styles.whatsNewHeader}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Ionicons name="sparkles" size={16} color={palette.primary} />
-              <Text style={[styles.sectionTitle, { color: palette.text }]}>
-                What's New &amp; Fixes
-              </Text>
-            </View>
-            <Text style={{ fontSize: 11, color: palette.textMuted }}>
-              {formatShortDate(app.updatedAt)}
-            </Text>
-          </View>
-          <Text style={[styles.bodyText, { color: palette.text }]}>
-            {effectiveWhatsNew}
-          </Text>
-        </View>
-      )}
-
-      {/* About This App & Specs */}
+      {/* 3-Tab Segmented Bar: Details | Download | Older Versions */}
       <View
         style={[
-          styles.infoCard,
+          styles.segmentedBar,
           { backgroundColor: palette.surface, borderColor: palette.border },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>
-          About this app
-        </Text>
-        <Text style={[styles.bodyText, { color: palette.textMuted }]}>
-          {app.description || app.tagline || "Official SSE ecosystem application."}
-        </Text>
-
-        {app.tags.length > 0 && (
-          <View style={styles.tagsWrap}>
-            {app.tags.map((tag) => (
-              <View
-                key={tag}
+        {(
+          [
+            { id: "details", label: "Details", icon: "information-circle-outline" },
+            {
+              id: "download",
+              label: "Download",
+              icon: "download-outline",
+              count: latestStableGroup?.releases.length || 0,
+            },
+            {
+              id: "older",
+              label: "Older",
+              icon: "time-outline",
+              count: olderCount,
+            },
+          ] as const
+        ).map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <Pressable
+              key={tab.id}
+              onPress={() => setActiveTab(tab.id)}
+              style={[
+                styles.segmentItem,
+                isActive && { backgroundColor: palette.primary },
+              ]}
+            >
+              <Ionicons
+                name={tab.icon}
+                size={15}
+                color={isActive ? "#ffffff" : palette.textMuted}
+              />
+              <Text
                 style={[
-                  styles.tagChip,
-                  { backgroundColor: palette.surfaceMuted, borderColor: palette.border },
+                  styles.segmentLabel,
+                  { color: isActive ? "#ffffff" : palette.textMuted },
                 ]}
+                numberOfLines={1}
               >
-                <Text style={{ fontSize: 11, fontWeight: "600", color: palette.textMuted }}>
-                  #{tag}
+                {tab.label}
+              </Text>
+              {"count" in tab && tab.count > 0 && (
+                <View
+                  style={[
+                    styles.segmentCount,
+                    {
+                      backgroundColor: isActive
+                        ? "rgba(255,255,255,0.22)"
+                        : palette.surfaceMuted,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: "800",
+                      color: isActive ? "#ffffff" : palette.textMuted,
+                    }}
+                  >
+                    {tab.count}
+                  </Text>
+                </View>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {/* ====================================================================
+          TAB 1: DETAILS
+          ==================================================================== */}
+      {activeTab === "details" && (
+        <View style={{ gap: 16 }}>
+          {/* App Photos / Screenshots Carousel */}
+          {app.screenshots.length > 0 && (
+            <View style={{ gap: 10 }}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                  App Screenshots
+                </Text>
+                <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                  {app.screenshots.length} photos · Tap to zoom
                 </Text>
               </View>
-            ))}
-          </View>
-        )}
-
-        <View style={[styles.specGrid, { borderTopColor: palette.border }]}>
-          <View style={styles.specRow}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>Version</Text>
-            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-              {primaryBuild ? `v${primaryBuild.version}` : "—"}
-            </Text>
-          </View>
-          <View style={styles.specRow}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>Released On</Text>
-            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-              {formatShortDate(app.releasedAt || app.createdAt)}
-            </Text>
-          </View>
-          <View style={styles.specRow}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>Updated On</Text>
-            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-              {formatShortDate(app.updatedAt)}
-            </Text>
-          </View>
-          <View style={styles.specRow}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>Required OS</Text>
-            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-              {minAndroid}
-            </Text>
-          </View>
-          <View style={styles.specRow}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>Package ID</Text>
-            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-              {app.packageName || `sse.world.${app.slug}`}
-            </Text>
-          </View>
-          <View style={styles.specRow}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>Offered By</Text>
-            <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-              {app.developerName || "SSE World Labs"}
-            </Text>
-          </View>
-        </View>
-
-        {(app.githubUrl || app.websiteUrl) && (
-          <View style={styles.linksRow}>
-            {app.websiteUrl && (
-              <Pressable
-                onPress={() => void Linking.openURL(app.websiteUrl!)}
-                style={[styles.linkBtn, { backgroundColor: palette.surfaceMuted }]}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 10 }}
               >
-                <Ionicons name="globe-outline" size={14} color={palette.text} />
-                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-                  Website
-                </Text>
-              </Pressable>
-            )}
-            {app.githubUrl && (
-              <Pressable
-                onPress={() => void Linking.openURL(app.githubUrl!)}
-                style={[styles.linkBtn, { backgroundColor: palette.surfaceMuted }]}
-              >
-                <Ionicons name="logo-github" size={14} color={palette.text} />
-                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
-                  Source Code
-                </Text>
-              </Pressable>
-            )}
-          </View>
-        )}
-      </View>
+                {app.screenshots.map((photo, idx) => (
+                  <Pressable
+                    key={idx}
+                    onPress={() => setLightboxPhoto(photo)}
+                    style={[
+                      styles.screenshotFrame,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                    ]}
+                  >
+                    <Image
+                      source={{ uri: photo }}
+                      style={styles.screenshotImg}
+                      resizeMode="cover"
+                    />
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </View>
+          )}
 
-      {/* Release Channels */}
-      <View style={{ gap: 10 }}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>
-          All Releases ({allGroups.length})
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.channelRow}
-        >
-          {(
-            [
-              { id: "all", label: "All" },
-              { id: "stable", label: "Stable" },
-              { id: "prerelease", label: "Pre-release" },
-              { id: "deprecated", label: "Deprecated" },
-            ] as const
-          ).map((tab) => {
-            const active = channel === tab.id;
-            return (
-              <Pressable
-                key={tab.id}
-                onPress={() => setChannel(tab.id)}
-                style={[
-                  styles.channelPill,
-                  {
-                    backgroundColor: active ? palette.primarySoft : palette.surface,
-                    borderColor: active ? palette.primary : palette.border,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    fontSize: 12,
-                    fontWeight: "700",
-                    color: active ? palette.primary : palette.textMuted,
-                  }}
-                >
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      {/* Latest Release Card */}
-      {latestGroup && (
-        <View
-          style={[
-            styles.latestCard,
-            { backgroundColor: palette.surface, borderColor: palette.border },
-          ]}
-        >
-          <View style={styles.latestHeader}>
-            <View style={styles.versionRow}>
-              <Text style={[styles.versionTitle, { color: palette.text }]}>
-                v{latestGroup.version}
+          {/* What's New & Fixes (Synced from Latest Release) */}
+          {Boolean(effectiveWhatsNew) && (
+            <View
+              style={[
+                styles.whatsNewCard,
+                { backgroundColor: palette.primarySoft, borderColor: `${palette.primary}55` },
+              ]}
+            >
+              <View style={styles.whatsNewHeader}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Ionicons name="sparkles" size={16} color={palette.primary} />
+                  <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                    What's New &amp; Fixes
+                  </Text>
+                </View>
+                <View style={[styles.badge, { backgroundColor: palette.surface }]}>
+                  <Text style={[styles.badgeText, { color: palette.primary }]}>
+                    {latestStableGroup ? `v${latestStableGroup.version}` : formatShortDate(app.updatedAt)}
+                  </Text>
+                </View>
+              </View>
+              <Text style={[styles.bodyText, { color: palette.text }]}>
+                {effectiveWhatsNew}
               </Text>
-              <View style={[styles.badge, { backgroundColor: palette.primarySoft }]}>
-                <Text style={[styles.badgeText, { color: palette.primary }]}>
-                  Latest
+            </View>
+          )}
+
+          {/* About This App & Specs */}
+          <View
+            style={[
+              styles.infoCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: palette.text }]}>
+              About this app
+            </Text>
+            <Text style={[styles.bodyText, { color: palette.textMuted }]}>
+              {app.description || app.tagline || "Official SSE ecosystem application."}
+            </Text>
+
+            {app.tags.length > 0 && (
+              <View style={styles.tagsWrap}>
+                {app.tags.map((tag) => (
+                  <View
+                    key={tag}
+                    style={[
+                      styles.tagChip,
+                      { backgroundColor: palette.surfaceMuted, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: "600", color: palette.textMuted }}>
+                      #{tag}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            <View style={[styles.specGrid, { borderTopColor: palette.border }]}>
+              <View style={styles.specRow}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>Version</Text>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                  {primaryBuild ? `v${primaryBuild.version}` : "—"}
+                </Text>
+              </View>
+              <View style={styles.specRow}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>Released On</Text>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                  {formatShortDate(app.releasedAt || app.createdAt)}
+                </Text>
+              </View>
+              <View style={styles.specRow}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>Updated On</Text>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                  {formatShortDate(app.updatedAt)}
+                </Text>
+              </View>
+              <View style={styles.specRow}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>Required OS</Text>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                  {minAndroid}
+                </Text>
+              </View>
+              <View style={styles.specRow}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>Package ID</Text>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                  {app.packageName || `sse.world.${app.slug}`}
+                </Text>
+              </View>
+              <View style={styles.specRow}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>Offered By</Text>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                  {app.developerName || "SSE World Labs"}
                 </Text>
               </View>
             </View>
-            <Text style={{ fontSize: 11, color: palette.textMuted }}>
-              {formatShortDate(latestGroup.createdAt)}
-            </Text>
+
+            {(app.githubUrl || app.websiteUrl) && (
+              <View style={styles.linksRow}>
+                {app.websiteUrl && (
+                  <Pressable
+                    onPress={() => void Linking.openURL(app.websiteUrl!)}
+                    style={[styles.linkBtn, { backgroundColor: palette.surfaceMuted }]}
+                  >
+                    <Ionicons name="globe-outline" size={14} color={palette.text} />
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                      Website
+                    </Text>
+                  </Pressable>
+                )}
+                {app.githubUrl && (
+                  <Pressable
+                    onPress={() => void Linking.openURL(app.githubUrl!)}
+                    style={[styles.linkBtn, { backgroundColor: palette.surfaceMuted }]}
+                  >
+                    <Ionicons name="logo-github" size={14} color={palette.text} />
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: palette.text }}>
+                      Source Code
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
           </View>
 
-          <View style={{ gap: 8, marginTop: 12 }}>
-            {latestGroup.releases.map((rel) => {
-              const busy = activeDownload?.releaseId === rel.id;
+          {/* Recommended & Similar Apps */}
+          {similarApps.length > 0 && (
+            <View style={{ gap: 10 }}>
+              <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                More SSE Apps
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 10 }}
+              >
+                {similarApps.map((sim) => (
+                  <Pressable
+                    key={sim.slug}
+                    onPress={() => router.push(`/app/${sim.slug}`)}
+                    style={[
+                      styles.simCard,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                    ]}
+                  >
+                    <AppIcon
+                      name={sim.name}
+                      icon={sim.icon}
+                      iconSvg={sim.iconSvg}
+                      accent={sim.accent}
+                      size={48}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={{ fontSize: 12, fontWeight: "700", color: palette.text }}
+                    >
+                      {sim.name}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={{ fontSize: 10, color: palette.textMuted }}
+                    >
+                      {sim.category}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* ====================================================================
+          TAB 2: DOWNLOAD (Latest Builds + Edition Filters)
+          ==================================================================== */}
+      {activeTab === "download" && (
+        <View style={{ gap: 12 }}>
+          {latestEditions.length > 1 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.channelRow}
+            >
+              {["all", ...latestEditions].map((ed) => {
+                const active = selectedEdition === ed;
+                return (
+                  <Pressable
+                    key={ed}
+                    onPress={() => setSelectedEdition(ed)}
+                    style={[
+                      styles.channelPill,
+                      {
+                        backgroundColor: active ? palette.primarySoft : palette.surface,
+                        borderColor: active ? palette.primary : palette.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: active ? palette.primary : palette.textMuted,
+                      }}
+                    >
+                      {ed === "all" ? "All Editions" : ed}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          {latestStableGroup ? (
+            <View
+              style={[
+                styles.latestCard,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <View style={styles.latestHeader}>
+                <View style={styles.versionRow}>
+                  <Text style={[styles.versionTitle, { color: palette.text }]}>
+                    v{latestStableGroup.version}
+                  </Text>
+                  <View style={[styles.badge, { backgroundColor: palette.primarySoft }]}>
+                    <Text style={[styles.badgeText, { color: palette.primary }]}>
+                      Latest
+                    </Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                  {formatShortDate(latestStableGroup.createdAt)}
+                </Text>
+              </View>
+
+              <View style={{ gap: 8, marginTop: 12 }}>
+                {filteredLatestReleases.map((rel) => {
+                  const busy = activeDownload?.releaseId === rel.id;
+                  return (
+                    <View
+                      key={rel.id}
+                      style={[styles.assetRow, { backgroundColor: palette.surfaceMuted }]}
+                    >
+                      <View style={{ flex: 1, gap: 3 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                          {Boolean(rel.edition && rel.edition !== "Standard") && (
+                            <View
+                              style={[
+                                styles.editionPill,
+                                { backgroundColor: palette.primarySoft },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: "800",
+                                  color: palette.primary,
+                                }}
+                              >
+                                {rel.edition}
+                              </Text>
+                            </View>
+                          )}
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.assetName, { color: palette.text, flex: 1 }]}
+                          >
+                            {rel.fileName}
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                          {rel.fileSize} · {rel.arch} · {rel.platform}
+                        </Text>
+                      </View>
+                      <Pressable onPress={() => setQrRelease(rel)} style={{ padding: 6 }}>
+                        <Ionicons
+                          name="qr-code-outline"
+                          size={18}
+                          color={palette.textMuted}
+                        />
+                      </Pressable>
+                      <Pressable
+                        disabled={Boolean(activeDownload) || rel.isDeprecated}
+                        onPress={() => void downloadAndInstall(app, rel)}
+                        style={[
+                          styles.smallDownloadBtn,
+                          {
+                            backgroundColor: rel.isDeprecated
+                              ? palette.dangerSoft
+                              : palette.primary,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.smallDownloadText,
+                            rel.isDeprecated && { color: palette.danger },
+                          ]}
+                        >
+                          {rel.isDeprecated
+                            ? "Blocked"
+                            : busy
+                              ? `${Math.round((activeDownload?.progress || 0) * 100)}%`
+                              : "Install"}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <Ionicons name="cloud-offline-outline" size={32} color={palette.textMuted} />
+              <Text style={{ fontSize: 14, fontWeight: "700", color: palette.text }}>
+                No active downloads yet
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* ====================================================================
+          TAB 3: OLDER VERSIONS (Channel Filters + Release History Accordions)
+          ==================================================================== */}
+      {activeTab === "older" && (
+        <View style={{ gap: 12 }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.channelRow}
+          >
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "stable", label: "Stable" },
+                { id: "prerelease", label: "Pre-release" },
+                { id: "deprecated", label: "Deprecated" },
+              ] as const
+            ).map((tab) => {
+              const active = channel === tab.id;
               return (
+                <Pressable
+                  key={tab.id}
+                  onPress={() => setChannel(tab.id)}
+                  style={[
+                    styles.channelPill,
+                    {
+                      backgroundColor: active ? palette.primarySoft : palette.surface,
+                      borderColor: active ? palette.primary : palette.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "700",
+                      color: active ? palette.primary : palette.textMuted,
+                    }}
+                  >
+                    {tab.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {olderGroups.length > 0 ? (
+            <View style={{ gap: 8 }}>
+              {olderGroups.map((g) => {
+                const isOpen = Boolean(expandedVersions[g.version]);
+                return (
+                  <View
+                    key={g.version}
+                    style={[
+                      styles.accordionItem,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                    ]}
+                  >
+                    <Pressable
+                      onPress={() => toggleAccordion(g.version)}
+                      style={styles.accordionHeader}
+                    >
+                      <View style={styles.versionRow}>
+                        <Text style={[styles.accordionVer, { color: palette.text }]}>
+                          v{g.version}
+                        </Text>
+                        {g.isDeprecated ? (
+                          <View
+                            style={[styles.badge, { backgroundColor: palette.dangerSoft }]}
+                          >
+                            <Text style={[styles.badgeText, { color: palette.danger }]}>
+                              Deprecated
+                            </Text>
+                          </View>
+                        ) : g.isPrerelease ? (
+                          <View
+                            style={[styles.badge, { backgroundColor: palette.warningSoft }]}
+                          >
+                            <Text style={[styles.badgeText, { color: palette.warning }]}>
+                              Pre-release
+                            </Text>
+                          </View>
+                        ) : (
+                          <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                            Stable
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                          {formatShortDate(g.createdAt)}
+                        </Text>
+                        <Ionicons
+                          name={isOpen ? "chevron-up" : "chevron-down"}
+                          size={16}
+                          color={palette.textMuted}
+                        />
+                      </View>
+                    </Pressable>
+
+                    {isOpen && (
+                      <View
+                        style={[
+                          styles.accordionBody,
+                          { borderTopColor: palette.border },
+                        ]}
+                      >
+                        {Boolean(g.changelog) && (
+                          <Text
+                            style={[
+                              styles.bodyText,
+                              { color: palette.textMuted, marginBottom: 10 },
+                            ]}
+                          >
+                            {g.changelog}
+                          </Text>
+                        )}
+                        <View style={{ gap: 8 }}>
+                          {g.releases.map((rel) => (
+                            <View
+                              key={rel.id}
+                              style={[
+                                styles.assetRow,
+                                { backgroundColor: palette.surfaceMuted },
+                              ]}
+                            >
+                              <View style={{ flex: 1 }}>
+                                <Text
+                                  numberOfLines={1}
+                                  style={[
+                                    styles.assetName,
+                                    {
+                                      color: rel.isDeprecated
+                                        ? palette.textMuted
+                                        : palette.text,
+                                      textDecorationLine: rel.isDeprecated
+                                        ? "line-through"
+                                        : "none",
+                                    },
+                                  ]}
+                                >
+                                  {rel.fileName}
+                                </Text>
+                                <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                                  {rel.fileSize} · {rel.arch}
+                                  {rel.edition && rel.edition !== "Standard"
+                                    ? ` · ${rel.edition}`
+                                    : ""}
+                                </Text>
+                              </View>
+
+                              {rel.isDeprecated ? (
+                                <View
+                                  style={[
+                                    styles.badge,
+                                    { backgroundColor: palette.dangerSoft },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[styles.badgeText, { color: palette.danger }]}
+                                  >
+                                    Blocked
+                                  </Text>
+                                </View>
+                              ) : (
+                                <Pressable
+                                  disabled={Boolean(activeDownload)}
+                                  onPress={() => void downloadAndInstall(app, rel)}
+                                  style={[
+                                    styles.smallDownloadBtn,
+                                    { backgroundColor: palette.primarySoft },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.smallDownloadText,
+                                      { color: palette.primary },
+                                    ]}
+                                  >
+                                    Install
+                                  </Text>
+                                </Pressable>
+                              )}
+                            </View>
+                          ))}
+                        </View>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <Ionicons name="albums-outline" size={30} color={palette.textMuted} />
+              <Text style={{ fontSize: 14, fontWeight: "700", color: palette.text }}>
+                No older versions in this channel
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* Multi-APK Variant Picker Modal (e.g. Full vs Lite) */}
+      <Modal
+        visible={showVariantPicker}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowVariantPicker(false)}
+      >
+        <Pressable
+          style={styles.sheetBackdrop}
+          onPress={() => setShowVariantPicker(false)}
+        >
+          <Pressable
+            style={[
+              styles.sheetCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <View style={styles.sheetHeader}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+                <AppIcon
+                  name={app.name}
+                  icon={app.icon}
+                  iconSvg={app.iconSvg}
+                  accent={app.accent}
+                  size={44}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.modalTitle, { color: palette.text }]}>
+                    Choose APK Variant
+                  </Text>
+                  <Text style={{ fontSize: 12, color: palette.textMuted }}>
+                    {app.name} · v{primaryBuild?.version} ({latestActiveVariants.length} builds)
+                  </Text>
+                </View>
+              </View>
+              <Pressable onPress={() => setShowVariantPicker(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={22} color={palette.textMuted} />
+              </Pressable>
+            </View>
+
+            <ScrollView style={{ maxHeight: 340 }} contentContainerStyle={{ gap: 10 }}>
+              {latestActiveVariants.map((rel) => (
                 <View
                   key={rel.id}
-                  style={[styles.assetRow, { backgroundColor: palette.surfaceMuted }]}
+                  style={[
+                    styles.variantRow,
+                    { backgroundColor: palette.surfaceMuted, borderColor: palette.border },
+                  ]}
                 >
-                  <View style={{ flex: 1 }}>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <View
+                        style={[
+                          styles.editionPill,
+                          { backgroundColor: palette.primarySoft },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: "800",
+                            color: palette.primary,
+                          }}
+                        >
+                          {rel.edition || "Standard"}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                        {rel.fileSize} · {rel.arch}
+                      </Text>
+                    </View>
                     <Text
                       numberOfLines={1}
                       style={[styles.assetName, { color: palette.text }]}
                     >
                       {rel.fileName}
                     </Text>
-                    <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                      {rel.fileSize} · {rel.arch} · {rel.platform}
-                    </Text>
                   </View>
-                  <Pressable onPress={() => setQrRelease(rel)} style={{ padding: 6 }}>
-                    <Ionicons
-                      name="qr-code-outline"
-                      size={18}
-                      color={palette.textMuted}
-                    />
-                  </Pressable>
+
                   <Pressable
-                    disabled={Boolean(activeDownload)}
-                    onPress={() => void downloadAndInstall(app, rel)}
+                    onPress={() => {
+                      setShowVariantPicker(false);
+                      setQrRelease(rel);
+                    }}
+                    style={{ padding: 6 }}
+                  >
+                    <Ionicons name="qr-code-outline" size={18} color={palette.textMuted} />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      setShowVariantPicker(false);
+                      void downloadAndInstall(app, rel);
+                    }}
                     style={[
                       styles.smallDownloadBtn,
                       { backgroundColor: palette.primary },
                     ]}
                   >
-                    <Text style={styles.smallDownloadText}>
-                      {busy
-                        ? `${Math.round((activeDownload?.progress || 0) * 100)}%`
-                        : "Install"}
-                    </Text>
+                    <Text style={styles.smallDownloadText}>Install</Text>
                   </Pressable>
                 </View>
-              );
-            })}
-          </View>
-        </View>
-      )}
-
-      {/* Older / Other Versions Accordion */}
-      {olderGroups.length > 0 && (
-        <View style={{ gap: 8 }}>
-          {olderGroups.map((g) => {
-            const isOpen = Boolean(expandedVersions[g.version]);
-            return (
-              <View
-                key={g.version}
-                style={[
-                  styles.accordionItem,
-                  { backgroundColor: palette.surface, borderColor: palette.border },
-                ]}
-              >
-                <Pressable
-                  onPress={() => toggleAccordion(g.version)}
-                  style={styles.accordionHeader}
-                >
-                  <View style={styles.versionRow}>
-                    <Text style={[styles.accordionVer, { color: palette.text }]}>
-                      v{g.version}
-                    </Text>
-                    {g.isDeprecated ? (
-                      <View
-                        style={[styles.badge, { backgroundColor: palette.dangerSoft }]}
-                      >
-                        <Text style={[styles.badgeText, { color: palette.danger }]}>
-                          Deprecated
-                        </Text>
-                      </View>
-                    ) : g.isPrerelease ? (
-                      <View
-                        style={[styles.badge, { backgroundColor: palette.warningSoft }]}
-                      >
-                        <Text style={[styles.badgeText, { color: palette.warning }]}>
-                          Pre-release
-                        </Text>
-                      </View>
-                    ) : (
-                      <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                        Stable
-                      </Text>
-                    )}
-                  </View>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                      {formatShortDate(g.createdAt)}
-                    </Text>
-                    <Ionicons
-                      name={isOpen ? "chevron-up" : "chevron-down"}
-                      size={16}
-                      color={palette.textMuted}
-                    />
-                  </View>
-                </Pressable>
-
-                {isOpen && (
-                  <View
-                    style={[
-                      styles.accordionBody,
-                      { borderTopColor: palette.border },
-                    ]}
-                  >
-                    {Boolean(g.changelog) && (
-                      <Text
-                        style={[
-                          styles.bodyText,
-                          { color: palette.textMuted, marginBottom: 10 },
-                        ]}
-                      >
-                        {g.changelog}
-                      </Text>
-                    )}
-                    <View style={{ gap: 8 }}>
-                      {g.releases.map((rel) => (
-                        <View
-                          key={rel.id}
-                          style={[
-                            styles.assetRow,
-                            { backgroundColor: palette.surfaceMuted },
-                          ]}
-                        >
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.assetName,
-                                {
-                                  color: rel.isDeprecated
-                                    ? palette.textMuted
-                                    : palette.text,
-                                  textDecorationLine: rel.isDeprecated
-                                    ? "line-through"
-                                    : "none",
-                                },
-                              ]}
-                            >
-                              {rel.fileName}
-                            </Text>
-                            <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                              {rel.fileSize} · {rel.arch}
-                            </Text>
-                          </View>
-
-                          {rel.isDeprecated ? (
-                            <View
-                              style={[
-                                styles.badge,
-                                { backgroundColor: palette.dangerSoft },
-                              ]}
-                            >
-                              <Text
-                                style={[styles.badgeText, { color: palette.danger }]}
-                              >
-                                Blocked
-                              </Text>
-                            </View>
-                          ) : (
-                            <Pressable
-                              disabled={Boolean(activeDownload)}
-                              onPress={() => void downloadAndInstall(app, rel)}
-                              style={[
-                                styles.smallDownloadBtn,
-                                { backgroundColor: palette.primarySoft },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.smallDownloadText,
-                                  { color: palette.primary },
-                                ]}
-                              >
-                                Install
-                              </Text>
-                            </Pressable>
-                          )}
-                        </View>
-                      ))}
-                    </View>
-                  </View>
-                )}
-              </View>
-            );
-          })}
-        </View>
-      )}
-
-      {/* Recommended & Similar Apps */}
-      {similarApps.length > 0 && (
-        <View style={{ gap: 10, marginTop: 4 }}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            More SSE Apps
-          </Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 10 }}
-          >
-            {similarApps.map((sim) => (
-              <Pressable
-                key={sim.slug}
-                onPress={() => router.push(`/app/${sim.slug}`)}
-                style={[
-                  styles.simCard,
-                  { backgroundColor: palette.surface, borderColor: palette.border },
-                ]}
-              >
-                <AppIcon
-                  name={sim.name}
-                  icon={sim.icon}
-                  iconSvg={sim.iconSvg}
-                  accent={sim.accent}
-                  size={48}
-                />
-                <Text
-                  numberOfLines={1}
-                  style={{ fontSize: 12, fontWeight: "700", color: palette.text }}
-                >
-                  {sim.name}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{ fontSize: 10, color: palette.textMuted }}
-                >
-                  {sim.category}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      )}
+              ))}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* Full-Screen Screenshot Lightbox */}
       <Modal
@@ -888,6 +1239,9 @@ export default function AppDetailScreen() {
             </Text>
             <Text style={{ fontSize: 12, color: palette.textMuted, marginTop: 2 }}>
               {app.name} · v{qrRelease?.version}
+              {qrRelease?.edition && qrRelease.edition !== "Standard"
+                ? ` (${qrRelease.edition})`
+                : ""}
             </Text>
 
             <View style={styles.qrFrame}>
@@ -931,7 +1285,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 8,
+    gap: 6,
     paddingHorizontal: 14,
   },
   secondaryCta: {
@@ -980,6 +1334,34 @@ const styles = StyleSheet.create({
   statVal: { fontSize: 13, fontWeight: "800" },
   statLbl: { fontSize: 10 },
   statDivider: { width: 1, height: 28 },
+  segmentedBar: {
+    flexDirection: "row",
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 4,
+    gap: 4,
+  },
+  segmentItem: {
+    flex: 1,
+    height: 38,
+    borderRadius: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    paddingHorizontal: 6,
+  },
+  segmentLabel: { fontSize: 12, fontWeight: "700" },
+  segmentCount: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 999,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
   sectionTitle: { fontSize: 15, fontWeight: "800", letterSpacing: -0.2 },
   screenshotFrame: {
     width: 156,
@@ -1052,6 +1434,11 @@ const styles = StyleSheet.create({
   versionTitle: { fontSize: 16, fontWeight: "800" },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
   badgeText: { fontSize: 11, fontWeight: "700" },
+  editionPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
   assetRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1076,6 +1463,13 @@ const styles = StyleSheet.create({
   },
   accordionVer: { fontSize: 14, fontWeight: "700" },
   accordionBody: { borderTopWidth: 1, padding: 14 },
+  emptyCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingVertical: 32,
+    alignItems: "center",
+    gap: 8,
+  },
   simCard: {
     width: 108,
     borderRadius: 15,
@@ -1083,6 +1477,33 @@ const styles = StyleSheet.create({
     padding: 11,
     alignItems: "center",
     gap: 6,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    justifyContent: "flex-end",
+  },
+  sheetCard: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderWidth: 1,
+    padding: 20,
+    paddingBottom: 32,
+    gap: 16,
+  },
+  sheetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  variantRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
   },
   lightboxBackdrop: {
     flex: 1,
