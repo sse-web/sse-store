@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "SSE Store",
+    "slug": "sse-store",
+    "version": "3.0.0",
+    "scheme": "sse.world.store",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": false,
+    "android": {
+      "package": "sse.world.store",
+      "versionCode": 300,
+      "adaptiveIcon": {
+        "backgroundColor": "#0b0c10"
+      },
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.REQUEST_INSTALL_PACKAGES"
+      ]
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}
