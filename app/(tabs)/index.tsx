@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -79,13 +80,15 @@ export default function StoreScreen() {
       {/* Single-Row Bento Header */}
       <View style={[styles.header, { borderBottomColor: palette.border }]}>
         <View style={styles.brandRow}>
-          <View style={[styles.brandBadge, { backgroundColor: palette.primary }]}>
-            <Ionicons name="cube" size={18} color="#ffffff" />
-          </View>
+          <Image
+            source={require("../../assets/icon.png")}
+            style={styles.brandBadge}
+            resizeMode="cover"
+          />
           <View>
             <Text style={[styles.brandTitle, { color: palette.text }]}>SSE Store</Text>
             <Text style={[styles.brandSub, { color: palette.textMuted }]}>
-              Official Store · v3.0.0
+              Official Store · v1.0.0
             </Text>
           </View>
         </View>

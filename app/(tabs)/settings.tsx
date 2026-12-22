@@ -173,7 +173,7 @@ export default function SettingsScreen() {
             SSE Store
           </Text>
           <Text style={{ fontSize: 12, color: palette.textMuted }}>
-            Version 3.0.0 · Native Bento UI · Expo Android Client
+            Version 1.0.0 · Native Bento UI · Expo Android Client
           </Text>
         </View>
       </ScrollView>
